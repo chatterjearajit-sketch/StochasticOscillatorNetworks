@@ -1,0 +1,192 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from scipy.signal import welch
+
+def simulate_stochastic_ping(N, K_EE, K_IE, K_EI, K_II, sigma, T, dt, f_E=0.8, 
+                             gamma_E=0.1, gamma_I=0.1, mean_omega_E=0.0, mean_omega_I=0.0):
+    """
+    Simulate the stochastic phase-reduced model for PING networks using Euler-Maruyama method.
+    
+    Parameters:
+    - N: total number of oscillators
+    - K_EE, K_IE, K_EI, K_II: coupling strengths (EE>0, IE>0, EI<0, II<=0)
+    - sigma: noise intensity
+    - T: total simulation time (in seconds)
+    - dt: time step (in seconds)
+    - f_E: fraction of excitatory oscillators
+    - gamma_E, gamma_I: half-widths of Lorentzian distributions for frequencies
+    - mean_omega_E, mean_omega_I: mean natural frequencies (in rad/s)
+    
+    Returns:
+    - t: time array
+    - r_E, r_I: order parameters for E and I over time
+    - x_E, y_E: mean cos and sin for E
+    - x_I, y_I: mean cos and sin for I
+    """
+    N_E = int(f_E * N)
+    N_I = N - N_E
+    
+    # Natural frequencies from Lorentzian distributions
+    omega_E = mean_omega_E + np.random.standard_cauchy(size=N_E) * gamma_E
+    omega_I = mean_omega_I + np.random.standard_cauchy(size=N_I) * gamma_I
+    omega = np.concatenate((omega_E, omega_I))
+    
+    # Initial phases uniform [0, 2pi)
+    theta = np.random.uniform(0, 2 * np.pi, N)
+    
+    # Number of steps
+    steps = int(T / dt)
+    
+    # Arrays to store results
+    t = np.linspace(0, T, steps)
+    r_E = np.zeros(steps)
+    r_I = np.zeros(steps)
+    x_E = np.zeros(steps)
+    y_E = np.zeros(steps)
+    x_I = np.zeros(steps)
+    y_I = np.zeros(steps)
+    
+    for i in range(steps):
+        # Compute mean fields
+        cos_theta = np.cos(theta)
+        sin_theta = np.sin(theta)
+        mean_cos_E = np.mean(cos_theta[:N_E])
+        mean_sin_E = np.mean(sin_theta[:N_E])
+        mean_cos_I = np.mean(cos_theta[N_E:])
+        mean_sin_I = np.mean(sin_theta[N_E:])
+        
+        x_E[i] = mean_cos_E
+        y_E[i] = mean_sin_E
+        x_I[i] = mean_cos_I
+        y_I[i] = mean_sin_I
+        r_E[i] = np.sqrt(mean_cos_E**2 + mean_sin_E**2)
+        r_I[i] = np.sqrt(mean_cos_I**2 + mean_sin_I**2)
+        
+        psi_E = np.arctan2(mean_sin_E, mean_cos_E)
+        psi_I = np.arctan2(mean_sin_I, mean_cos_I)
+        
+        # Deterministic parts for E and I
+        dtheta_det_E = omega_E + K_EE * np.sin(psi_E - theta[:N_E]) + K_EI * np.sin(psi_I - theta[:N_E])
+        dtheta_det_I = omega_I + K_IE * np.sin(psi_E - theta[N_E:]) + K_II * np.sin(psi_I - theta[N_E:])
+        dtheta_det = np.concatenate((dtheta_det_E, dtheta_det_I))
+        
+        # Stochastic part
+        dW = np.random.normal(0, 1, N)
+        dtheta_stoch = sigma * np.sqrt(dt) * dW
+        
+        # Update phases
+        theta = (theta + dtheta_det * dt + dtheta_stoch) % (2 * np.pi)
+    
+    return t, r_E, r_I, x_E, y_E, x_I, y_I
+
+def compute_bifurcation(K_values, fixed_K='K_EE', sigma=0.5, N=500, T=10.0, dt=0.001, 
+                        gamma_E=0.1, gamma_I=0.1, mean_omega_E=40*2*np.pi, mean_omega_I=40*2*np.pi, 
+                        transient_fraction=0.5, base_couplings={'K_EE':1.0, 'K_IE':2.0, 'K_EI':-3.0, 'K_II':-1.0}):
+    """
+    Compute mean order parameter for E population vs varying coupling strength.
+    """
+    r_means = []
+    for K in K_values:
+        couplings = base_couplings.copy()
+        couplings[fixed_K] = K
+        t, r_E, _, _, _, _, _ = simulate_stochastic_ping(N, **couplings, sigma=sigma, T=T, dt=dt, 
+                                                         gamma_E=gamma_E, gamma_I=gamma_I, 
+                                                         mean_omega_E=mean_omega_E, mean_omega_I=mean_omega_I)
+        transient = int(transient_fraction * len(r_E))
+        r_mean = np.mean(r_E[transient:])
+        r_means.append(r_mean)
+    return K_values, r_means
+
+def compute_resonance(sigma_values, K_EE=1.0, K_IE=2.0, K_EI=-3.0, K_II=-1.0, N=500, T=10.0, dt=0.001, 
+                      gamma_E=0.1, gamma_I=0.1, mean_omega_E=40*2*np.pi, mean_omega_I=40*2*np.pi, 
+                      transient_fraction=0.5):
+    """
+    Compute mean order parameter for E population vs noise intensity to probe stochastic resonance.
+    """
+    r_means = []
+    for sigma in sigma_values:
+        t, r_E, _, _, _, _, _ = simulate_stochastic_ping(N, K_EE, K_IE, K_EI, K_II, sigma, T, dt, 
+                                                         gamma_E=gamma_E, gamma_I=gamma_I, 
+                                                         mean_omega_E=mean_omega_E, mean_omega_I=mean_omega_I)
+        transient = int(transient_fraction * len(r_E))
+        r_mean = np.mean(r_E[transient:])
+        r_means.append(r_mean)
+    return sigma_values, r_means
+
+# Example usage
+if __name__ == "__main__":
+    # Simulation parameters
+    N = 500
+    K_EE = 1.0
+    K_IE = 2.0
+    K_EI = -3.0
+    K_II = -1.0
+    sigma = 0.5
+    T = 10.0
+    dt = 0.001
+    gamma_E = 0.1
+    gamma_I = 0.1
+    mean_omega = 40 * 2 * np.pi  # ~40 Hz
+    
+    # Run single simulation
+    t, r_E, r_I, x_E, y_E, x_I, y_I = simulate_stochastic_ping(
+        N, K_EE, K_IE, K_EI, K_II, sigma, T, dt, 
+        gamma_E=gamma_E, gamma_I=gamma_I, 
+        mean_omega_E=mean_omega, mean_omega_I=mean_omega
+    )
+    
+    # Plot order parameters
+    plt.figure(figsize=(10, 6))
+    plt.plot(t, r_E, label='Excitatory (E)')
+    plt.plot(t, r_I, label='Inhibitory (I)')
+    plt.xlabel('Time (s)')
+    plt.ylabel('Order Parameter')
+    plt.title('Synchronization Dynamics in Stochastic PING Network')
+    plt.legend()
+    plt.savefig('synchronization_dynamics.png')
+    plt.close()
+    
+    # Power spectrum of excitatory mean field (x_E)
+    fs = 1 / dt
+    f, Pxx = welch(x_E, fs=fs, nperseg=1024)
+    plt.figure(figsize=(10, 6))
+    plt.plot(f, Pxx)
+    plt.xlabel('Frequency (Hz)')
+    plt.ylabel('Power Spectral Density')
+    plt.title('PSD of Excitatory Mean Field')
+    plt.xlim(0, 100)  # Focus on gamma band
+    plt.savefig('psd_excitatory.png')
+    plt.close()
+    
+    # Example bifurcation diagram (varying K_EI)
+    K_values = np.linspace(-5, 0, 10)
+    K_vals, r_means = compute_bifurcation(
+        K_values, fixed_K='K_EI', sigma=sigma, N=N, T=T, dt=dt, 
+        gamma_E=gamma_E, gamma_I=gamma_I, 
+        mean_omega_E=mean_omega, mean_omega_I=mean_omega,
+        base_couplings={'K_EE':K_EE, 'K_IE':K_IE, 'K_EI':K_EI, 'K_II':K_II}
+    )
+    plt.figure(figsize=(10, 6))
+    plt.plot(K_vals, r_means, marker='o')
+    plt.xlabel('K_EI (Inhibitory to Excitatory Coupling)')
+    plt.ylabel('Mean Order Parameter (E)')
+    plt.title('Bifurcation Diagram')
+    plt.savefig('bifurcation_diagram.png')
+    plt.close()
+    
+    # Example stochastic resonance (varying sigma, at low coupling)
+    sigma_values = np.linspace(0.1, 2.0, 10)
+    sigmas, r_means_res = compute_resonance(
+        sigma_values, K_EE=0.5, K_IE=1.0, K_EI=-1.5, K_II=-0.5,  # Lower couplings for resonance
+        N=N, T=T, dt=dt, gamma_E=gamma_E, gamma_I=gamma_I, 
+        mean_omega_E=mean_omega, mean_omega_I=mean_omega
+    )
+    plt.figure(figsize=(10, 6))
+    plt.plot(sigmas, r_means_res, marker='o')
+    plt.xlabel('Noise Intensity σ')
+    plt.ylabel('Mean Order Parameter (E)')
+    plt.title('Stochastic Resonance in PING Network')
+    plt.savefig('stochastic_resonance.png')
+    plt.close()
+    
+    print("Simulations complete. Figures saved.")
